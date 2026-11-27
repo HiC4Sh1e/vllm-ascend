@@ -432,8 +432,9 @@ class AscendConfig:
             "enable_dsa_cp": false,
             "sfa_dcp_force_tmajor_restore": false,
             "enable_force_eplb": false,
-            "mtp_memory_release": true,
+            "mtp_memory_release": false,
             "mtp_moe_sync": false,
+            "mtp_sequence_parallel": false,
             "enable_pcp_o_proj_weight_sharding": true,
             "enable_pcp_embedding_lmhead_weight_sharding": true,
             "draft_window_size": null,
@@ -590,7 +591,7 @@ class AscendConfig:
     # async-free lag that otherwise leaves extra 93.75 MB tensors co-resident
     # at the peak. Lowers profile-run peak → more KV cache. Zero latency cost
     # (no synchronize; only reorders release timing). Default ON.
-    mtp_memory_release: bool = True
+    mtp_memory_release: bool = False
     # Plan-A: insert a torch.npu.synchronize() right before the MTP draft
     # block's MoE workspace allocation. The Type-B async-lagged tensors
     # (3b MTP-internal all_gather, 1b o_proj output, 4c input_layernorm
@@ -601,12 +602,29 @@ class AscendConfig:
     # tensors whose refs survive past MoE), these Type-B tensors CANNOT be
     # del'd earlier than their read dependency; a synchronize is the only
     # way to force the enqueued frees to execute before the workspace alloc.
-    # Trade-off: one device sync per draft step (num_speculative_tokens
-    # times per request) — strictly more latency than Plan-D's zero-cost
-    # reorder, so it is a SEPARATE switch, default OFF. Enable when shaving
-    # the remaining ~281 MB (3 x 93.75) of peak co-residence is worth the
-    # per-draft-step sync. Stackable with mtp_memory_release.
+    # When mtp_sequence_parallel is ON, this sync is REQUIRED for correctness,
+    # not just peak: without it the async-lagged Type-B frees interleave with
+    # the MoE workspace alloc and the shared-expert SP input all_gather, and
+    # the gather can read a GM address a delayed free has already recycled —
+    # an intermittent aicore page fault (EZ9999 "MTE accesses an invalid GM
+    # address") inside HcclAllGather. The sync drains those frees first.
+    # Trade-off: one device sync per draft step (num_speculative_tokens times
+    # per request). Default OFF; enable when shaving the remaining ~281 MB
+    # (3 x 93.75) of peak co-residence is worth the per-draft-step sync, and
+    # ALWAYS enable it when mtp_sequence_parallel is on. Stackable with
+    # mtp_memory_release.
     mtp_moe_sync: bool = False
+    # Apply Sequence Parallelism inside the DeepSeek-MTP draft layer. When True
+    # (and the launch topology sets use_sequence_parallel_moe),
+    # the MTP draft forward shards inputs_embeds + previous_hidden_states on the
+    # token dim at entry, runs enorm/hnorm/eh_proj on the 1/tp_size shard, then
+    # feeds the block a zero residual so upstream DeepseekV2DecoderLayer.forward
+    # all_gathers before attention and reduce_scatters after. The pre-attention
+    # 93.75 MB full-token tensors then live on shards, lowering the peak that
+    # co-resides with the 1168 MB MoE workspace. Positions are NOT sharded (the
+    # pos==0 mask and attention positions stay full). Default OFF until the
+    # topology is confirmed; harmless when use_sequence_parallel_moe is False.
+    mtp_sequence_parallel: bool = False
     enable_pcp_o_proj_weight_sharding: bool = True
     enable_pcp_embedding_lmhead_weight_sharding: bool = True
     draft_window_size: int | None = None
