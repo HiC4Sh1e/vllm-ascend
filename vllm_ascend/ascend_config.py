@@ -435,6 +435,9 @@ class AscendConfig:
             "mtp_memory_release": false,
             "mtp_moe_sync": false,
             "mtp_sequence_parallel": false,
+            "enable_attn_chunk": false,
+            "attn_chunk_size": 1024,
+            "verify_attn_chunk": false,
             "enable_pcp_o_proj_weight_sharding": true,
             "enable_pcp_embedding_lmhead_weight_sharding": true,
             "draft_window_size": null,
@@ -625,6 +628,24 @@ class AscendConfig:
     # pos==0 mask and attention positions stay full). Default OFF until the
     # topology is confirmed; harmless when use_sequence_parallel_moe is False.
     mtp_sequence_parallel: bool = False
+    # SFA query-dim chunking: split the sparse-flash-attention query token
+    # range into chunks of ``attn_chunk_size`` during prefill so only one
+    # chunk-sized attention output is live at a time, lowering the MTP step0
+    # prefill peak driven by the query-token-proportional tensors (the
+    # ``[N,H,D]`` cat / ``ql_nope`` / attn-output buffers). Active only in
+    # prefill states and on the RoPE SFA path; decode / spec-decoding always
+    # take the single-call path. Default OFF (original single-call behavior).
+    enable_attn_chunk: bool = False
+    # Query-dim chunk size (token count). Each halving yields diminishing
+    # returns because the operator workspace is a constant floor; too small a
+    # value raises launch count and serial steps. Only takes effect when
+    # ``enable_attn_chunk`` is True. ``<= 0`` disables chunking.
+    attn_chunk_size: int = 1024
+    # One-shot correctness probe: run the full single-call SFA once as a
+    # reference and compare each chunk slice elementwise, raising on mismatch.
+    # Debugging only — doubles attention cost and holds a full reference
+    # output. Disable after first on-device verification.
+    verify_attn_chunk: bool = False
     enable_pcp_o_proj_weight_sharding: bool = True
     enable_pcp_embedding_lmhead_weight_sharding: bool = True
     draft_window_size: int | None = None
