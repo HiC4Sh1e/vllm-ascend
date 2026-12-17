@@ -7,14 +7,52 @@ import shutil
 import statistics
 import tempfile
 import time
+from collections import defaultdict
 from pathlib import Path
 
+from safetensors import safe_open
 from vllm import LLM, SamplingParams
+from vllm.model_executor.model_loader import DefaultModelLoader, register_model_loader
 from vllm.sampling_params import RequestOutputKind
 
 EP_FACTORS = (8, 16, 32, 64, 128)
 DECODE_STEPS = 100
 PROMPT = list(range(1000, 1032))
+
+
+def select_weights(source, layers, local):
+    index = json.loads((source / "model.safetensors.index.json").read_text())["weight_map"]
+    shards = defaultdict(list)
+    for name, shard in index.items():
+        parts = name.split(".")
+        if parts[0] == "layers":
+            if int(parts[1]) >= layers or ".engram." in name or name.endswith(".bias_vl"):
+                continue
+            if ".ffn.experts." in name and int(parts[4]) >= local:
+                continue
+        elif name not in ("embed.weight", "head.weight", "norm.weight"):
+            continue
+        shards[shard].append(name)
+    for shard, names in sorted(shards.items()):
+        with safe_open(source / shard, framework="pt", device="cpu") as weights:
+            for name in names:
+                if ".ffn.gate." in name:
+                    yield name, weights.get_slice(name)[:local]
+                else:
+                    yield name, weights.get_tensor(name)
+
+
+@register_model_loader("shared_cmo_subset")
+class SubsetLoader(DefaultModelLoader):
+    """Stream real FP8/FP4 tensors and slice only the local router rows."""
+
+    def download_model(self, model_config):
+        pass
+
+    def get_all_weights(self, model_config, model):
+        cfg = model_config.hf_config
+        self.counter_before_loading_weights = time.perf_counter()
+        yield from select_weights(Path(cfg.cmo_source), cfg.num_hidden_layers, cfg.n_routed_experts)
 
 
 def prepare_model(source, target, ep, layers):
@@ -23,6 +61,7 @@ def prepare_model(source, target, ep, layers):
     assert text["n_routed_experts"] == 384 and text["n_shared_experts"] == 1
     local = text["n_routed_experts"] // ep
     text.update(
+        cmo_source=str(source.resolve()),
         n_routed_experts=local,
         num_experts_per_tok=min(local, text["num_experts_per_tok"]),
         num_hidden_layers=layers,
@@ -117,7 +156,7 @@ def main():
         )
         llm = LLM(
             model=directory,
-            load_format="dummy",
+            load_format="shared_cmo_subset",
             tokenizer_mode="deepseek_v41",
             quantization="deepseek_v4_fp8",
             tensor_parallel_size=1,
