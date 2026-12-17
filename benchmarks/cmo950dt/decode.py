@@ -158,6 +158,8 @@ def main():
             model=directory,
             load_format="shared_cmo_subset",
             tokenizer_mode="deepseek_v41",
+            language_model_only=True,
+            skip_mm_profiling=True,
             quantization="deepseek_v4_fp8",
             tensor_parallel_size=1,
             seed=42,
