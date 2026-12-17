@@ -816,7 +816,7 @@ class DeepseekV41DecoderLayer(nn.Module):
         )
         # Opt-in single-token experiment. Every graph must capture its own mode.
         self.shared_cmo_stream = None
-        if vllm_config.additional_config.get("shared_expert_cmo") == "overlap" and not is_draft_layer:
+        if get_ascend_config().shared_expert_cmo == "overlap" and not is_draft_layer:
             if self.mlp.shared_experts is None:
                 raise ValueError("Shared CMO requires a separate shared MLP")
             self.shared_cmo_stream = torch.npu.Stream()

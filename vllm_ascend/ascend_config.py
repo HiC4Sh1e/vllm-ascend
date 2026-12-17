@@ -429,6 +429,7 @@ class AscendConfig:
             "multistream_engram_overlap": true,
             "enable_prefill_mc2": false,
             "multistream_overlap_shared_expert": false,
+            "shared_expert_cmo": "off",
             "enable_kv_nz": false,
             "kv_pool_range_debug": false,
             "enable_mc2_hierarchy_comm": false,
@@ -578,6 +579,8 @@ class AscendConfig:
     )
     enable_prefill_mc2: bool = False
     multistream_overlap_shared_expert: bool = False
+    shared_expert_cmo: Literal["off", "overlap"] = "off"
+    """Experimental current-layer shared MLP prefetch for single-token DeepSeek V4.1."""
     enable_kv_nz: bool = False
     kv_pool_range_debug: bool = False
     enable_mc2_hierarchy_comm: bool = False  # deprecated, will be replaced by mc2_comm_alg = "hierarchy"
