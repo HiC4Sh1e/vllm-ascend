@@ -80,8 +80,8 @@ def prepare_model(source, target, ep, layers):
 
 def inspect_model(model):
     records = []
-    enabled = {
-        layer.layer_idx: getattr(layer, "shared_cmo_stream", None) is not None
+    submitted = {
+        layer.layer_idx: getattr(layer, "shared_cmo_submitted", False)
         for layer in model.modules()
         if type(layer).__name__ == "DeepseekV41DecoderLayer"
     }
@@ -93,15 +93,13 @@ def inspect_model(model):
         records.append(
             dict(
                 layer=layer.layer_idx,
-                cmo_enabled=enabled[layer.layer_idx],
+                cmo_enabled=submitted[layer.layer_idx],
                 local_experts=layer.n_local_physical_experts,
                 shapes=[list(w.shape) for w in weights],
                 dtype=[str(w.dtype) for w in weights],
                 sizes=[w.numel() * w.element_size() for w in weights],
                 routed_shapes={
-                    k: list(v.shape)
-                    for k, v in layer.experts.named_parameters()
-                    if k.endswith(("w13_weight", "w2_weight"))
+                    k: list(v.shape) for k, v in layer.named_parameters() if k.endswith(("w13_weight", "w2_weight"))
                 },
             )
         )
@@ -176,11 +174,13 @@ def main():
             additional_config={"shared_expert_cmo": args.mode},
             **graph,
         )
+        generate(llm.llm_engine, 0, DECODE_STEPS)
         layers = llm.apply_model(inspect_model)[0]
         print("MODEL_CHECK", layers[:1], len(layers), flush=True)
         assert all(r["cmo_enabled"] == (args.mode == "overlap") for r in layers)
         assert len(layers) == args.layers and all(r["local_experts"] == local for r in layers)
-        generate(llm.llm_engine, 0, DECODE_STEPS)
+        if any(shape[0] != local for r in layers for shape in r["routed_shapes"].values()):
+            raise ValueError("Routed parameter count differs from the requested local EP proxy")
         samples = [generate(llm.llm_engine, i + 1, DECODE_STEPS) for i in range(args.repeats)]
         result = dict(
             ep=args.ep,

@@ -10,15 +10,28 @@ export VLLM_USE_V2_MODEL_RUNNER=1
 export OMP_NUM_THREADS=10 OMP_PROC_BIND=false
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HF_HUB_OFFLINE=1
+flags=()
+directory=/results
 for pair in "$@"; do
     ep=${pair%:*}
     mode=${pair#*:}
-    stem=/results/ep$ep-$mode
+    stem=$directory/ep$ep-$mode
     printf '%s %s starting\n' "$(date -u +%T)" "$pair"
-    python3 -u "$client" --model /model --ep "$ep" --mode "$mode" --out "$stem.json" >"$stem.log" 2>&1 || {
-        tail -40 "$stem.log"
-        exit 1
+    run_case() {
+        python3 -u "$client" --model /model --ep "$ep" --mode "$mode" --out "$stem.json" "${flags[@]}" >"$stem.log" 2>&1
     }
+    if ! run_case; then
+        tail -40 "$stem.log"
+        # A failure before the first measurement can be isolated using eager
+        # execution and SWA-only layers. Never mix modes within a comparison.
+        if [[ $pair != "$1" ]] || compgen -G '/results/*.json' >/dev/null; then exit 1; fi
+        flags=(--layers 2 --eager)
+        directory=/results/eager2
+        mkdir "$directory"
+        stem=$directory/ep$ep-$mode
+        echo "Retrying entire sweep with two layers in eager mode"
+        run_case || { tail -40 "$stem.log"; exit 1; }
+    fi
     grep MEDIAN_TPOT "$stem.log"
     date -u +%T
 done

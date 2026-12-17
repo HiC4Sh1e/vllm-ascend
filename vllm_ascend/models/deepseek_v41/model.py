@@ -816,6 +816,7 @@ class DeepseekV41DecoderLayer(nn.Module):
         )
         # Opt-in single-token experiment. Every graph must capture its own mode.
         self.shared_cmo_stream = None
+        self.shared_cmo_submitted = False
         if get_ascend_config().shared_expert_cmo == "overlap" and not is_draft_layer:
             if self.mlp.shared_experts is None:
                 raise ValueError("Shared CMO requires a separate shared MLP")
@@ -911,6 +912,10 @@ class DeepseekV41DecoderLayer(nn.Module):
                 for projection in (shared.gate_up_proj, shared.down_proj):
                     weight = projection.weight
                     torch_npu.npu_prefetch(weight, x, weight.numel() * weight.element_size())
+            # A submission witness, not a hardware hit counter. Graph replay
+            # itself does not re-enter Python.
+            if not self.shared_cmo_submitted:
+                self.shared_cmo_submitted = True
         x = self.self_attn(positions, x, llama_4_scaling)
         if use_sequence_parallel:
             x = sp_reduce_scatter(x)
