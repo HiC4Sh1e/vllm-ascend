@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Single-rank DeepSeek V4.1 decode. Use a fresh process for each graph."""
+
+import argparse
+import json
+import shutil
+import statistics
+import tempfile
+import time
+from pathlib import Path
+
+from vllm import LLM, SamplingParams
+from vllm.sampling_params import RequestOutputKind
+
+EP_FACTORS = (8, 16, 32, 64, 128)
+DECODE_STEPS = 100
+PROMPT = list(range(1000, 1032))
+
+
+def prepare_model(source, target, ep, layers):
+    config = json.loads((source / "config.json").read_text())
+    text = config["text_config"]
+    assert text["n_routed_experts"] == 384 and text["n_shared_experts"] == 1
+    local = text["n_routed_experts"] // ep
+    text.update(
+        n_routed_experts=local,
+        num_experts_per_tok=min(local, text["num_experts_per_tok"]),
+        num_hidden_layers=layers,
+        num_hash_layers=0,
+        engram_layer_ids=[],
+        engram_num_embeddings=[],
+        num_nextn_predict_layers=0,
+    )
+    # No draft model, vision encoder or Engram tables in this text-only proxy.
+    config.pop("vision_config", None)
+    (target / "config.json").write_text(json.dumps(config))
+    for name in ("tokenizer.json", "tokenizer_config.json"):
+        shutil.copyfile(source / name, target / name)
+    return local, text["num_experts_per_tok"]
+
+
+def inspect_model(model):
+    records = []
+    for layer in model.modules():
+        if type(layer).__name__ != "DeepseekV41MoE":
+            continue
+        mlp = layer.shared_experts
+        weights = [mlp.gate_up_proj.weight, mlp.down_proj.weight]
+        records.append(
+            dict(
+                layer=layer.layer_idx,
+                local_experts=layer.n_local_physical_experts,
+                shapes=[list(w.shape) for w in weights],
+                dtype=[str(w.dtype) for w in weights],
+                sizes=[w.numel() * w.element_size() for w in weights],
+                routed_shapes={
+                    k: list(v.shape)
+                    for k, v in layer.experts.named_parameters()
+                    if k.endswith(("w13_weight", "w2_weight"))
+                },
+            )
+        )
+    return records
+
+
+def generate(engine, index, steps):
+    params = SamplingParams(
+        temperature=0,
+        ignore_eos=True,
+        max_tokens=steps + 1,
+        detokenize=False,
+        output_kind=RequestOutputKind.DELTA,
+    )
+    engine.add_request(str(index), {"prompt_token_ids": PROMPT}, params)
+    stamps = []
+    while engine.has_unfinished_requests():
+        outputs = engine.step()
+        now = time.perf_counter_ns()
+        for output in outputs:
+            token_ids = output.outputs[0].token_ids
+            if token_ids:
+                if len(token_ids) != 1:
+                    raise RuntimeError("Expected one token per decode step")
+                stamps.append(now)
+    if len(stamps) != steps + 1:
+        raise RuntimeError(f"Received {len(stamps)} tokens, expected {steps + 1}")
+    intervals = [(b - a) / 1e6 for a, b in zip(stamps, stamps[1:])]
+    return dict(tpot_ms=(stamps[-1] - stamps[0]) / 1e6 / steps, intervals_ms=intervals)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--ep", type=int, choices=EP_FACTORS, required=True)
+    parser.add_argument("--layers", type=int, default=6)
+    parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--mode", choices=("off", "overlap"), default="off")
+    parser.add_argument("--eager", action="store_true")
+    args = parser.parse_args()
+    if args.out.exists():
+        raise FileExistsError(args.out)
+    with tempfile.TemporaryDirectory() as directory:
+        local, top_k = prepare_model(args.model, Path(directory), args.ep, args.layers)
+        graph = (
+            {}
+            if args.eager
+            else dict(
+                compilation_config={"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}
+            )
+        )
+        llm = LLM(
+            model=directory,
+            load_format="dummy",
+            tokenizer_mode="deepseek_v41",
+            quantization="deepseek_v4_fp8",
+            tensor_parallel_size=1,
+            seed=42,
+            max_model_len=1024,
+            max_num_seqs=1,
+            max_num_batched_tokens=256,
+            block_size=128,
+            enable_prefix_caching=False,
+            async_scheduling=False,
+            swa_bounded_replay=False,
+            gpu_memory_utilization=0.55,
+            enforce_eager=args.eager,
+            disable_log_stats=True,
+            additional_config={"shared_expert_cmo": args.mode},
+            **graph,
+        )
+        layers = llm.apply_model(inspect_model)[0]
+        print("MODEL_CHECK", layers[:1], len(layers), flush=True)
+        assert len(layers) == args.layers and all(r["local_experts"] == local for r in layers)
+        generate(llm.llm_engine, 0, DECODE_STEPS)
+        samples = [generate(llm.llm_engine, i + 1, DECODE_STEPS) for i in range(args.repeats)]
+        result = dict(
+            ep=args.ep,
+            local=local,
+            top_k=top_k,
+            mode=args.mode,
+            eager=args.eager,
+            prompt_length=len(PROMPT),
+            decode_steps=DECODE_STEPS,
+            layers=layers,
+            samples=samples,
+            median_ms=statistics.median(r["tpot_ms"] for r in samples),
+        )
+        args.out.write_text(json.dumps(result, indent=2))
+        print("MEDIAN_TPOT_MS", result["median_ms"], flush=True)
+
+
+if __name__ == "__main__":
+    main()
