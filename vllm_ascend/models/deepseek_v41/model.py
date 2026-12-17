@@ -13,6 +13,7 @@ from typing import Any
 
 import torch
 import torch.nn.functional as F
+import torch_npu
 import vllm.envs as envs
 from torch import nn
 from transformers import PretrainedConfig
@@ -813,6 +814,12 @@ class DeepseekV41DecoderLayer(nn.Module):
             prefix=f"{prefix}.mlp",
             is_draft_layer=is_draft_layer,
         )
+        # Opt-in single-token experiment. Every graph must capture its own mode.
+        self.shared_cmo_stream = None
+        if vllm_config.additional_config.get("shared_expert_cmo") == "overlap" and not is_draft_layer:
+            if self.mlp.shared_experts is None:
+                raise ValueError("Shared CMO requires a separate shared MLP")
+            self.shared_cmo_stream = torch.npu.Stream()
         self.input_layernorm = RMSNorm(config.hidden_size, eps=self.norm_eps)
         self.post_attention_layernorm = RMSNorm(config.hidden_size, eps=self.norm_eps)
         self.routed_scaling_factor = getattr(config, "routed_scaling_factor", 1.0)
@@ -894,6 +901,16 @@ class DeepseekV41DecoderLayer(nn.Module):
         x = self.input_layernorm(x)
         if use_sequence_parallel:
             x = sp_all_gather(x)[: positions.shape[0]]
+        prefetch = self.shared_cmo_stream is not None and x.shape[0] == 1
+        if prefetch:
+            # Fork from this layer, use the final packed weights, and overlap
+            # both CMO requests with attention. Do not touch routed weights.
+            shared = self.mlp.shared_experts
+            self.shared_cmo_stream.wait_stream(torch.npu.current_stream())
+            with torch.npu.stream(self.shared_cmo_stream):
+                for projection in (shared.gate_up_proj, shared.down_proj):
+                    weight = projection.weight
+                    torch_npu.npu_prefetch(weight, x, weight.numel() * weight.element_size())
         x = self.self_attn(positions, x, llama_4_scaling)
         if use_sequence_parallel:
             x = sp_reduce_scatter(x)
@@ -908,6 +925,8 @@ class DeepseekV41DecoderLayer(nn.Module):
             attn_pre,
         )
         x, x_fp32 = self.rms_norm_cast(x)
+        if prefetch:
+            torch.npu.current_stream().wait_stream(self.shared_cmo_stream)
         x = self.mlp(
             x,
             input_ids=input_ids,

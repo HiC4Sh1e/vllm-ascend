@@ -41,6 +41,11 @@ def prepare_model(source, target, ep, layers):
 
 def inspect_model(model):
     records = []
+    enabled = {
+        layer.layer_idx: getattr(layer, "shared_cmo_stream", None) is not None
+        for layer in model.modules()
+        if type(layer).__name__ == "DeepseekV41DecoderLayer"
+    }
     for layer in model.modules():
         if type(layer).__name__ != "DeepseekV41MoE":
             continue
@@ -49,6 +54,7 @@ def inspect_model(model):
         records.append(
             dict(
                 layer=layer.layer_idx,
+                cmo_enabled=enabled[layer.layer_idx],
                 local_experts=layer.n_local_physical_experts,
                 shapes=[list(w.shape) for w in weights],
                 dtype=[str(w.dtype) for w in weights],
@@ -131,6 +137,7 @@ def main():
         )
         layers = llm.apply_model(inspect_model)[0]
         print("MODEL_CHECK", layers[:1], len(layers), flush=True)
+        assert all(r["cmo_enabled"] == (args.mode == "overlap") for r in layers)
         assert len(layers) == args.layers and all(r["local_experts"] == local for r in layers)
         generate(llm.llm_engine, 0, DECODE_STEPS)
         samples = [generate(llm.llm_engine, i + 1, DECODE_STEPS) for i in range(args.repeats)]
