@@ -143,6 +143,7 @@ def main():
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--mode", choices=("off", "overlap", "moe"), default="off")
     parser.add_argument("--eager", action="store_true")
+    parser.add_argument("--micro", action="store_true")
     args = parser.parse_args()
     if args.out.exists():
         raise FileExistsError(args.out)
@@ -199,6 +200,10 @@ def main():
         )
         args.out.write_text(json.dumps(result, indent=2))
         print("MEDIAN_TPOT_MS", result["median_ms"], flush=True)
+        if args.micro:
+            from micro import benchmark
+
+            llm.apply_model(benchmark)
 
 
 if __name__ == "__main__":

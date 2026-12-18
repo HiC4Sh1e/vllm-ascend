@@ -13,15 +13,24 @@ export HF_HUB_OFFLINE=1
 flags=()
 directory=/results
 for pair in "$@"; do
+    options=()
+    if [[ $pair == *+micro ]]; then
+        options+=(--micro)
+        pair=${pair%+micro}
+    fi
     ep=${pair%:*}
     mode=${pair#*:}
     stem=$directory/ep$ep-$mode
     printf '%s %s starting\n' "$(date -u +%T)" "$pair"
     run_case() {
-        python3 -u "$client" --model /model --ep "$ep" --mode "$mode" --out "$stem.json" "${flags[@]}" >"$stem.log" 2>&1
+        python3 -u "$client" --model /model --ep "$ep" --mode "$mode" --out "$stem.json" "${flags[@]}" "${options[@]}" >"$stem.log" 2>&1
     }
     if ! run_case; then
         tail -40 "$stem.log"
+        if [[ -s $stem.json && ${#options[@]} -gt 0 ]]; then
+            echo "Post-decode benchmark failed for $pair" | tee -a /results/errors.txt
+            continue
+        fi
         # A failure before the first measurement can be isolated using eager
         # execution and SWA-only layers. Never mix modes within a comparison.
         if [[ $pair != "$1" ]] || compgen -G '/results/*.json' >/dev/null; then exit 1; fi
