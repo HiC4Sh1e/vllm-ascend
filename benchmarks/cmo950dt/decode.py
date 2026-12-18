@@ -18,6 +18,7 @@ from vllm.sampling_params import RequestOutputKind
 
 EP_FACTORS = (8, 16, 32, 64, 128)
 DECODE_STEPS = 100
+KV_CACHE_BYTES = 2 * 1024**3
 PROMPT = list(range(1000, 1032))
 
 
@@ -189,7 +190,9 @@ def main():
             enable_prefix_caching=False,
             async_scheduling=False,
             swa_bounded_replay=False,
-            gpu_memory_utilization=0.55,
+            # Bound the short single-request cache independently of device memory deltas.
+            kv_cache_memory_bytes=KV_CACHE_BYTES,
+            gpu_memory_utilization=0.35,
             enforce_eager=args.eager,
             disable_log_stats=True,
             additional_config={"shared_expert_cmo": args.mode},
@@ -214,6 +217,7 @@ def main():
             mode=args.mode,
             routed_hint=args.routed_hint,
             eager=args.eager,
+            kv_cache_bytes=KV_CACHE_BYTES,
             prompt_length=len(PROMPT),
             decode_steps=DECODE_STEPS,
             layers=layers,
