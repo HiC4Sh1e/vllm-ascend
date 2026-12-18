@@ -14,6 +14,10 @@ flags=()
 directory=/results
 for pair in "$@"; do
     options=()
+    if [[ $pair == *+trace ]]; then
+        options+=(--trace)
+        pair=${pair%+trace}
+    fi
     if [[ $pair == *+pair ]]; then
         options+=(--pair)
         pair=${pair%+pair}
@@ -41,7 +45,7 @@ for pair in "$@"; do
             echo "Post-decode benchmark failed for $pair" | tee -a /results/errors.txt
             continue
         fi
-        if [[ -n $suffix ]]; then exit 1; fi
+        if [[ -n $suffix || ${#options[@]} -gt 0 ]]; then exit 1; fi
         # A failure before the first measurement can be isolated using eager
         # execution and SWA-only layers. Never mix modes within a comparison.
         if [[ $pair != "$1" ]] || compgen -G '/results/*.json' >/dev/null; then exit 1; fi

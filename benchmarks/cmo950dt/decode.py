@@ -8,6 +8,7 @@ import statistics
 import tempfile
 import time
 from collections import defaultdict
+from functools import partial
 from pathlib import Path
 
 from safetensors import safe_open
@@ -158,6 +159,7 @@ def main():
     parser.add_argument("--eager", action="store_true")
     parser.add_argument("--micro", action="store_true")
     parser.add_argument("--pair", action="store_true")
+    parser.add_argument("--trace", action="store_true")
     parser.add_argument("--routed-hint", choices=("native", "normal", "bypass"), default="native")
     args = parser.parse_args()
     if args.out.exists():
@@ -227,7 +229,12 @@ def main():
         if args.pair:
             from pair import benchmark_pair
 
-            llm.apply_model(benchmark_pair)
+            llm.apply_model(partial(benchmark_pair, trace=args.trace))
+        if args.trace:
+            from record_cmo import recording
+
+            with recording(args.out.stem):
+                generate(llm.llm_engine, args.repeats + 1, 6)
 
 
 if __name__ == "__main__":

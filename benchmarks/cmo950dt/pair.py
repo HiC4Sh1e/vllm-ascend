@@ -14,7 +14,7 @@ from vllm_ascend.ops.fused_moe.dataclass.shared_experts import PreparedSharedExp
 from vllm_ascend.ops.fused_moe.moe_utils import maybe_normalize_mxfp_scale_layout
 
 
-def capture_route(moe, matmul, x, shared, groups, use_cmo):
+def capture_route(moe, matmul, x, shared, groups, mode):
     layer = moe.experts.routed_experts
     side = torch.npu.Stream()
     top_k = int(x.shape[0])
@@ -38,10 +38,13 @@ def capture_route(moe, matmul, x, shared, groups, use_cmo):
         )[0]
 
     def run():
-        if use_cmo:
+        if mode != "off":
             side.wait_stream(torch.npu.current_stream())
             with torch.npu.stream(side):
-                prefetch([shared.gate_up_proj.weight, shared.down_proj.weight], q)
+                weights = [] if mode == "empty" else [shared.gate_up_proj.weight]
+                if mode == "moe":
+                    weights.append(shared.down_proj.weight)
+                prefetch(weights, q)
         hidden = gmm(q, a, layer.w13_weight, layer.w13_weight_scale)
         quant, scale, _ = torch.ops._C_ascend.npu_swiglu_group_quant(
             hidden,
@@ -52,7 +55,7 @@ def capture_route(moe, matmul, x, shared, groups, use_cmo):
             clamp_value=moe.swiglu_limit or 0.0,
         )
         result = gmm(quant, maybe_normalize_mxfp_scale_layout(scale), layer.w2_weight, layer.w2_weight_scale)
-        if use_cmo:
+        if mode != "off":
             torch.npu.current_stream().wait_stream(side)
         return result
 
@@ -90,7 +93,7 @@ def timed_rows(graphs, expert, pressure):
 
 
 @torch.inference_mode()
-def benchmark_pair(model):
+def benchmark_pair(model, trace=False):
     moe = next(m for m in model.modules() if type(m).__name__ == "DeepseekV41MoE")
     local = moe.n_local_physical_experts
     shared = moe.shared_experts
@@ -117,9 +120,9 @@ def benchmark_pair(model):
     graphs = {}
     for hint in ("native", "normal", "bypass"):
         op = torch_npu.npu_grouped_matmul if hint == "native" else RoutedMatmul(hint, local)
-        for mode in ("off", "moe"):
+        for mode in ("off", "empty", "gate", "moe"):
             key = f"{hint}-{mode}"
-            graphs[key] = capture_route(moe, op, repeated, shared, groups, mode == "moe")
+            graphs[key] = capture_route(moe, op, repeated, shared, groups, mode)
             output = graphs[key][1].cpu()
             ref = graphs["native-off"][1].cpu()
             print("PAIR_CHECK", key, (ref.float() - output.float()).abs().max().item(), flush=True)
@@ -137,4 +140,8 @@ def benchmark_pair(model):
         cases=data,
     )
     Path(f"/results/pair-ep{384 // local}.json").write_text(json.dumps(result, indent=2))
+    if trace:
+        from record_cmo import profile_pairs
+
+        profile_pairs(local, graphs, expert, pressure)
     return True
