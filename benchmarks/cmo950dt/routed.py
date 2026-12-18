@@ -55,7 +55,8 @@ class RoutedMatmul:
             and groups.numel() == local
             and groups.is_contiguous()
             and weight.element_size() == 1
-            and torch_npu.get_npu_format(weight) == 29
+            # 950DT reports the actual packed layout after npu_format_cast.
+            and int(torch_npu.get_npu_format(weight)) == int(torch_npu.Format.FRACTAL_NZ_C0_16)
             and x.element_size() == 1
             and x.is_contiguous()
             and a.numel() * a.element_size() == rows * k // 32
