@@ -154,3 +154,60 @@ for policy in normal bypass; do
     python3 benchmarks/cmo950dt/compare.py "$HINT_RESULTS" --mode moe --hint "$policy" --ep 16 128
 done
 ```
+
+## Gate-only and empty-stream study
+
+The `shared_expert_cmo` setting has four relevant values for this test.
+`off` skips the auxiliary stream. `empty` keeps the same two stream waits
+and submits no CMO. `gate` prefetches only the packed shared Gate+Up weight.
+`moe` prefetches both shared weights. The previous `overlap` mode still
+uses the attention window. Use a fresh graph per mode.
+
+The short benchmark now sets a fixed 2 GiB KV cache budget to avoid
+depending on the difference between two device-wide memory snapshots.
+Both custom libraries and the task queue bridge from the previous section
+must be available for the supplementary pair study. With a new job and
+the same reservation wrapper, use the following arguments in one command.
+
+```text
+16:gate+pair+trace 16:empty+trace 16:off+trace 16:moe+trace
+128:moe+pair+trace 128:off+trace 128:empty+trace 128:gate+trace
+```
+
+Timing precedes profiling. The paired test rotates 12 conditions with
+100 measured repetitions. The independent trace pass uses 12 replays
+per labelled case on layer zero. The full decoder trace uses a separate
+request with six decode intervals following prefill. The paired graph
+starts at GMM1 and omits routing preparation. Actual decode forks after
+TopK, before routing preparation. Compare these schedules separately.
+
+The raw data is under `results/traces/<label>/*/PROF_*`. Work on a copy
+of each PROF directory for offline export. Use the analysis tools from
+the matching CANN 9.2.1 image. For example, set PROF to one copy and
+LABEL to its trace label such as pair16 or ep16-gate.
+
+```bash
+set -eu
+tool="$ASCEND_HOME_PATH/tools/profiler/profiler_tool/analysis/msprof/msprof.py"
+python3 "$tool" export summary -dir "$PROF"
+python3 "$tool" export timeline -dir "$PROF"
+mkdir -p profiles
+python3 -m zipfile -c "profiles/$LABEL.zip" \
+  "$PROF"/mindstudio_profiler_output/task_time_*.csv \
+  "$PROF"/mindstudio_profiler_output/msprof_2*.json \
+  "$PROF"/mindstudio_profiler_output/op_summary_*.csv
+python3 benchmarks/cmo950dt/analyze_trace.py profiles derived
+for mode in empty gate moe; do
+    python3 benchmarks/cmo950dt/compare.py "$RESULTS" --mode "$mode" --ep 16 128
+done
+```
+
+The analyzer joins device MSTX ranges by stream and task ID, uses
+decimal timestamps before subtraction, and excludes the initial prefill.
+Check `stages.csv` for each CMO start relative to GMM1 and the exact
+stage containing that start. `medians.csv` aggregates by condition.
+`clips.json` retains task IDs, streams, durations and offsets. CMO task
+duration is a scheduler observation. It cannot establish when the last
+weight byte arrived in L2. Compare GMM1 duration, the joining stream's
+wait, and shared compute separately. Estimate synchronization cost from
+empty minus off in the unprofiled runs.
