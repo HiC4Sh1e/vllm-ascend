@@ -109,9 +109,7 @@ def inspect_model(model):
                 routed_seen=sorted(launch.seen) if launch else [],
                 blocks=launch.blocks if launch else None,
                 cmo_enabled=submitted[layer.layer_idx] or getattr(mlp, "moe_cmo_submitted", False),
-                cmo_site="moe"
-                if getattr(mlp, "moe_cmo_submitted", False)
-                else ("overlap" if submitted[layer.layer_idx] else "off"),
+                cmo_site=getattr(mlp, "moe_cmo_site", "overlap" if submitted[layer.layer_idx] else "off"),
                 local_experts=layer.n_local_physical_experts,
                 shapes=[list(w.shape) for w in weights],
                 dtype=[str(w.dtype) for w in weights],
@@ -156,7 +154,7 @@ def main():
     parser.add_argument("--ep", type=int, choices=EP_FACTORS, required=True)
     parser.add_argument("--layers", type=int, default=6)
     parser.add_argument("--repeats", type=int, default=5)
-    parser.add_argument("--mode", choices=("off", "overlap", "moe"), default="off")
+    parser.add_argument("--mode", choices=("off", "overlap", "moe", "gate", "empty"), default="off")
     parser.add_argument("--eager", action="store_true")
     parser.add_argument("--micro", action="store_true")
     parser.add_argument("--pair", action="store_true")
@@ -202,6 +200,7 @@ def main():
         if args.routed_hint != "native":
             assert all(r["routed_seen"] == [(2304, 5120), (5120, 4608)] for r in layers)
         assert all(r["cmo_site"] == args.mode for r in layers)
+        assert all(r["cmo_enabled"] == (args.mode not in ("off", "empty")) for r in layers)
         assert len(layers) == args.layers and all(r["local_experts"] == local for r in layers)
         if any(shape[0] != local for r in layers for shape in r["routed_shapes"].values()):
             raise ValueError("Routed parameter count differs from the requested local EP proxy")

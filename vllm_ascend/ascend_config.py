@@ -579,7 +579,7 @@ class AscendConfig:
     )
     enable_prefill_mc2: bool = False
     multistream_overlap_shared_expert: bool = False
-    shared_expert_cmo: Literal["off", "overlap", "moe"] = "off"
+    shared_expert_cmo: Literal["off", "overlap", "moe", "empty", "gate"] = "off"
     """Experimental current-layer shared MLP prefetch for single-token DeepSeek V4.1."""
     enable_kv_nz: bool = False
     kv_pool_range_debug: bool = False

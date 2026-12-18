@@ -26,7 +26,7 @@ def load(path, ep, mode, hint="native"):
             raise ValueError(f"Unexpected routed layer: {path}")
         if hint != "native" and layer["routed_seen"] != [[2304, 5120], [5120, 4608]]:
             raise ValueError(f"Missing custom GMM call: {path}")
-        if layer["local_experts"] != local or layer["cmo_enabled"] != (mode != "off"):
+        if layer["local_experts"] != local or layer["cmo_enabled"] != (mode not in ("off", "empty")):
             raise ValueError(f"Unexpected MoE configuration: {path}")
     for sample in data["samples"]:
         times = sample["intervals_ms"]
@@ -47,7 +47,7 @@ def compare(root, ep, mode="overlap", hint="native"):
     for left, right in zip(a["layers"], b["layers"]):
         if left.get("cmo_site", "off") != "off" or right.get("cmo_site", mode) != mode:
             raise ValueError("Incorrect prefetch site")
-        if dict(left, cmo_enabled=True, cmo_site=mode) != dict(right, cmo_site=mode):
+        if dict(left, cmo_enabled=mode != "empty", cmo_site=mode) != dict(right, cmo_site=mode):
             raise ValueError("Inconsistent weight layout")
     off, on = [[s["tpot_ms"] for s in item["samples"]] for item in (a, b)]
     return off, on, (1 - median(on) / median(off)) * 100
@@ -56,7 +56,7 @@ def compare(root, ep, mode="overlap", hint="native"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--mode", choices=("overlap", "moe"), default="overlap")
+    parser.add_argument("--mode", choices=("overlap", "moe", "empty", "gate"), default="overlap")
     parser.add_argument("--hint", choices=("native", "normal", "bypass"), default="native")
     parser.add_argument("--ep", type=int, choices=(8, 16, 32, 64, 128), nargs="+", default=[8, 16, 32, 64, 128])
     args = parser.parse_args()

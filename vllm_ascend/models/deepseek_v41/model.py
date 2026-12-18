@@ -148,10 +148,15 @@ class DeepseekV41MLP(nn.Module):
     def start_moe_prefetch(self, dependency: torch.Tensor) -> None:
         self.moe_cmo_stream.wait_stream(torch.npu.current_stream())
         with torch.npu.stream(self.moe_cmo_stream):
-            for projection in (self.gate_up_proj, self.down_proj):
+            # Empty uses the identical fork/join without any weight access.
+            targets = () if self.moe_cmo_mode == "empty" else (self.gate_up_proj,)
+            if self.moe_cmo_mode == "moe":
+                targets += (self.down_proj,)
+            for projection in targets:
                 weight = projection.weight
                 torch_npu.npu_prefetch(weight, dependency, weight.numel() * weight.element_size())
-        self.moe_cmo_submitted = True
+        self.moe_cmo_site = self.moe_cmo_mode
+        self.moe_cmo_submitted = bool(targets)
 
     def forward(self, x):
         gate_up, _ = self.gate_up_proj(x)
@@ -219,9 +224,11 @@ class DeepseekV41MoE(nn.Module):
                 prefix=f"{prefix}.shared_experts",
             )
 
-        if get_ascend_config().shared_expert_cmo == "moe" and not is_draft_layer:
+        moe_cmo_mode = get_ascend_config().shared_expert_cmo
+        if moe_cmo_mode in ("empty", "gate", "moe") and not is_draft_layer:
             if self.shared_experts is None or get_ascend_config().multistream_overlap_shared_expert:
                 raise ValueError("MoE CMO requires a separate shared MLP scheduled after routed experts")
+            self.shared_experts.moe_cmo_mode = moe_cmo_mode
             self.shared_experts.moe_cmo_stream = torch.npu.Stream()
 
         self.hash = layer_idx < config.num_hash_layers and not is_draft_layer
