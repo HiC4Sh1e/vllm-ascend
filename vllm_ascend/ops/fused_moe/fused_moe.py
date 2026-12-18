@@ -521,11 +521,19 @@ class AscendMoERunner(MoERunner):  # type: ignore[no-redef]
                     router_logits,
                 )
             )
+            # Opt-in DeepSeek V4.1 only. Wait at the first shared reader.
+            shared = getattr(self.ascend_shared_experts, "layer", None)
+            stream = getattr(shared, "moe_cmo_stream", None) if hidden_states.shape[0] == 1 else None
+            if stream is not None and submitted_gate_up is not None:
+                raise RuntimeError("Shared projection submitted before prefetch")
             routed_out, milestones = self.routed_experts.forward_impl(
                 hidden_states=hidden_states,
                 router_logits=router_logits,
                 input_ids=input_ids,
+                **({"prefetch_shared": shared.start_moe_prefetch} if stream is not None else {}),
             )
+            if stream is not None:
+                torch.npu.current_stream().wait_stream(stream)
             assert isinstance(milestones, RoutedMoEMilestones)
             milestones.shared_input_ready = shared_input_ready
             milestones.router_output_ready = router_output_ready

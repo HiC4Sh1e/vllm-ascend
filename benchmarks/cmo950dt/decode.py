@@ -93,7 +93,10 @@ def inspect_model(model):
         records.append(
             dict(
                 layer=layer.layer_idx,
-                cmo_enabled=submitted[layer.layer_idx],
+                cmo_enabled=submitted[layer.layer_idx] or getattr(mlp, "moe_cmo_submitted", False),
+                cmo_site="moe"
+                if getattr(mlp, "moe_cmo_submitted", False)
+                else ("overlap" if submitted[layer.layer_idx] else "off"),
                 local_experts=layer.n_local_physical_experts,
                 shapes=[list(w.shape) for w in weights],
                 dtype=[str(w.dtype) for w in weights],
@@ -138,7 +141,7 @@ def main():
     parser.add_argument("--ep", type=int, choices=EP_FACTORS, required=True)
     parser.add_argument("--layers", type=int, default=6)
     parser.add_argument("--repeats", type=int, default=5)
-    parser.add_argument("--mode", choices=("off", "overlap"), default="off")
+    parser.add_argument("--mode", choices=("off", "overlap", "moe"), default="off")
     parser.add_argument("--eager", action="store_true")
     args = parser.parse_args()
     if args.out.exists():
@@ -177,7 +180,7 @@ def main():
         generate(llm.llm_engine, 0, DECODE_STEPS)
         layers = llm.apply_model(inspect_model)[0]
         print("MODEL_CHECK", layers[:1], len(layers), flush=True)
-        assert all(r["cmo_enabled"] == (args.mode == "overlap") for r in layers)
+        assert all(r["cmo_site"] == args.mode for r in layers)
         assert len(layers) == args.layers and all(r["local_experts"] == local for r in layers)
         if any(shape[0] != local for r in layers for shape in r["routed_shapes"].values()):
             raise ValueError("Routed parameter count differs from the requested local EP proxy")
