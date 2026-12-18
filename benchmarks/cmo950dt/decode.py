@@ -159,6 +159,7 @@ def main():
     parser.add_argument("--mode", choices=("off", "overlap", "moe"), default="off")
     parser.add_argument("--eager", action="store_true")
     parser.add_argument("--micro", action="store_true")
+    parser.add_argument("--pair", action="store_true")
     parser.add_argument("--routed-hint", choices=("native", "normal", "bypass"), default="native")
     args = parser.parse_args()
     if args.out.exists():
@@ -224,6 +225,10 @@ def main():
             from micro import benchmark
 
             llm.apply_model(benchmark)
+        if args.pair:
+            from pair import benchmark_pair
+
+            llm.apply_model(benchmark_pair)
 
 
 if __name__ == "__main__":

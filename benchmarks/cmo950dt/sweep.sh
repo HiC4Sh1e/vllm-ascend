@@ -14,6 +14,10 @@ flags=()
 directory=/results
 for pair in "$@"; do
     options=()
+    if [[ $pair == *+pair ]]; then
+        options+=(--pair)
+        pair=${pair%+pair}
+    fi
     if [[ $pair == *+micro ]]; then
         options+=(--micro)
         pair=${pair%+micro}
