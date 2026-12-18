@@ -446,7 +446,7 @@ class AscendW4A8MXFPDynamicFusedMoEMethod(AscendMoEScheme):
             dispose_tensor(mlp_compute_input.hidden_states)
             return hidden_states, maybe_normalize_mxfp_scale_layout(out_scale)
         w1, w1_scale, _, _ = self._get_mlp_weights(layer)
-        hidden_states = torch_npu.npu_grouped_matmul(
+        hidden_states = getattr(layer, "cmo_grouped_matmul", torch_npu.npu_grouped_matmul)(
             x=[hidden_states],
             weight=w1,
             scale=None,
@@ -533,7 +533,7 @@ class AscendW4A8MXFPDynamicFusedMoEMethod(AscendMoEScheme):
             if input_dtype in [torch.bfloat16, torch.float16]
             else (torch.bfloat16 if use_bf16 else torch.float16)
         )
-        return torch_npu.npu_grouped_matmul(
+        return getattr(layer, "cmo_grouped_matmul", torch_npu.npu_grouped_matmul)(
             x=[hidden_states],
             weight=w2,
             scale=None,

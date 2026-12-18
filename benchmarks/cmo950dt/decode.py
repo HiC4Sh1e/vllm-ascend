@@ -49,19 +49,30 @@ class SubsetLoader(DefaultModelLoader):
     def download_model(self, model_config):
         pass
 
+    def load_model(self, *args, **kwargs):
+        model = super().load_model(*args, **kwargs)
+        if self.hint != "native":
+            from routed import install
+
+            install(model, self.hint, self.local)
+        return model
+
     def get_all_weights(self, model_config, model):
         cfg = model_config.hf_config
+        self.hint = cfg.cmo_routed_hint
+        self.local = cfg.n_routed_experts
         self.counter_before_loading_weights = time.perf_counter()
         yield from select_weights(Path(cfg.cmo_source), cfg.num_hidden_layers, cfg.n_routed_experts)
 
 
-def prepare_model(source, target, ep, layers):
+def prepare_model(source, target, ep, layers, hint="native"):
     config = json.loads((source / "config.json").read_text())
     text = config["text_config"]
     assert text["n_routed_experts"] == 384 and text["n_shared_experts"] == 1
     local = text["n_routed_experts"] // ep
     text.update(
         cmo_source=str(source.resolve()),
+        cmo_routed_hint=hint,
         n_routed_experts=local,
         num_experts_per_tok=min(local, text["num_experts_per_tok"]),
         num_hidden_layers=layers,
@@ -90,9 +101,13 @@ def inspect_model(model):
             continue
         mlp = layer.shared_experts
         weights = [mlp.gate_up_proj.weight, mlp.down_proj.weight]
+        launch = getattr(layer.experts.routed_experts, "cmo_grouped_matmul", None)
         records.append(
             dict(
                 layer=layer.layer_idx,
+                routed_hint=launch.hint if launch else "native",
+                routed_seen=sorted(launch.seen) if launch else [],
+                blocks=launch.blocks if launch else None,
                 cmo_enabled=submitted[layer.layer_idx] or getattr(mlp, "moe_cmo_submitted", False),
                 cmo_site="moe"
                 if getattr(mlp, "moe_cmo_submitted", False)
@@ -144,11 +159,12 @@ def main():
     parser.add_argument("--mode", choices=("off", "overlap", "moe"), default="off")
     parser.add_argument("--eager", action="store_true")
     parser.add_argument("--micro", action="store_true")
+    parser.add_argument("--routed-hint", choices=("native", "normal", "bypass"), default="native")
     args = parser.parse_args()
     if args.out.exists():
         raise FileExistsError(args.out)
     with tempfile.TemporaryDirectory() as directory:
-        local, top_k = prepare_model(args.model, Path(directory), args.ep, args.layers)
+        local, top_k = prepare_model(args.model, Path(directory), args.ep, args.layers, args.routed_hint)
         graph = (
             {}
             if args.eager
@@ -181,6 +197,9 @@ def main():
         generate(llm.llm_engine, 0, DECODE_STEPS)
         layers = llm.apply_model(inspect_model)[0]
         print("MODEL_CHECK", layers[:1], len(layers), flush=True)
+        assert all(r["routed_hint"] == args.routed_hint for r in layers)
+        if args.routed_hint != "native":
+            assert all(r["routed_seen"] == [(2304, 5120), (5120, 4608)] for r in layers)
         assert all(r["cmo_site"] == args.mode for r in layers)
         assert len(layers) == args.layers and all(r["local_experts"] == local for r in layers)
         if any(shape[0] != local for r in layers for shape in r["routed_shapes"].values()):
@@ -191,6 +210,7 @@ def main():
             local=local,
             top_k=top_k,
             mode=args.mode,
+            routed_hint=args.routed_hint,
             eager=args.eager,
             prompt_length=len(PROMPT),
             decode_steps=DECODE_STEPS,

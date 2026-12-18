@@ -18,9 +18,15 @@ for pair in "$@"; do
         options+=(--micro)
         pair=${pair%+micro}
     fi
+    suffix=
+    if [[ $pair == *@normal || $pair == *@bypass ]]; then
+        suffix=-${pair#*@}
+        options+=(--routed-hint "${pair#*@}")
+        pair=${pair%@*}
+    fi
     ep=${pair%:*}
     mode=${pair#*:}
-    stem=$directory/ep$ep-$mode
+    stem=$directory/ep$ep-$mode$suffix
     printf '%s %s starting\n' "$(date -u +%T)" "$pair"
     run_case() {
         python3 -u "$client" --model /model --ep "$ep" --mode "$mode" --out "$stem.json" "${flags[@]}" "${options[@]}" >"$stem.log" 2>&1
@@ -31,13 +37,14 @@ for pair in "$@"; do
             echo "Post-decode benchmark failed for $pair" | tee -a /results/errors.txt
             continue
         fi
+        if [[ -n $suffix ]]; then exit 1; fi
         # A failure before the first measurement can be isolated using eager
         # execution and SWA-only layers. Never mix modes within a comparison.
         if [[ $pair != "$1" ]] || compgen -G '/results/*.json' >/dev/null; then exit 1; fi
         flags=(--layers 2 --eager)
         directory=/results/eager2
         mkdir "$directory"
-        stem=$directory/ep$ep-$mode
+        stem=$directory/ep$ep-$mode$suffix
         echo "Retrying entire sweep with two layers in eager mode"
         run_case || { tail -40 "$stem.log"; exit 1; }
     fi
