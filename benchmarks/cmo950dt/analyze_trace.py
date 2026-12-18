@@ -92,12 +92,17 @@ def summarize(name, index, rows):
     main = g1["stream"]
     cmo = [r for r in rows if r["kind"] == "CMO"]
     assert len(cmo) == COUNT[mode], (name, index, len(cmo))
-    assert all(r["stream"] != main for r in cmo)
+    # Ignore unrelated event waits on background streams in the same time window.
+    side = {r["stream"] for r in rows if r["kind"] == "EVENT RECORD" and r["stream"] != main}
+    assert len(side) == int(mode != "off")
+    assert all(r["stream"] in side for r in cmo)
     waits = [
         r
         for r in rows
         if r["kind"] == "EVENT WAIT" and r["stream"] == main and last["end"] <= r["start"] < quant["start"]
     ]
+
+    assert len(waits) == len(side)
 
     def stage(t):
         for lbl, events in (("init", init), ("GMM1", [g1]), ("activation", [swiglu]), ("GMM2", [g2])):
@@ -140,6 +145,8 @@ def summarize(name, index, rows):
     for r in rows:
         label = labels.get(id(r), r["kind"])
         if id(r) not in labels and label not in ("CMO", "EVENT WAIT", "EVENT RECORD", "EVENT_RESET"):
+            continue
+        if id(r) not in labels and r["stream"] != main and r["stream"] not in side:
             continue
         view.append(
             dict(
